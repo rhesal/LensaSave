@@ -34,10 +34,12 @@ export function extractValidInstagramUrl(rawText: string): string | null {
       (['p', 'reel', 'reels', 'tv'].includes(segments[0]) && Boolean(segments[1])) ||
       (segments.length >= 3 && ['p', 'reel', 'reels', 'tv'].includes(segments[1]) && Boolean(segments[2]));
 
+    const isShareLink = segments[0] === 'share' && Boolean(segments[1]);
+
     const isStoryOrHighlight =
       segments[0] === 'stories' && Boolean(segments[1]);
 
-    if (!isPostOrReel && !isStoryOrHighlight) return null;
+    if (!isPostOrReel && !isShareLink && !isStoryOrHighlight) return null;
     return parsed.toString();
   } catch {
     return null;

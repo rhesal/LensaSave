@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertCircle,
   Archive,
+  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -9,6 +11,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileText,
   Film,
   Image as ImageIcon,
   KeyRound,
@@ -19,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  User,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -68,6 +72,23 @@ function formatMediaKindLabel(kind: ResolvedMedia['mediaType']): string {
   }
 }
 
+function formatPostTimestamp(timestamp?: string): string | null {
+  if (!timestamp) return null;
+  try {
+    const date = new Date(timestamp);
+    if (isNaN(date.getTime())) return timestamp;
+    return new Intl.DateTimeFormat('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+  } catch {
+    return timestamp;
+  }
+}
+
 export const MediaStage: React.FC<MediaStageProps> = ({
   media,
   isLoading,
@@ -80,6 +101,7 @@ export const MediaStage: React.FC<MediaStageProps> = ({
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
   const [failedThumbIds, setFailedThumbIds] = useState<Set<string>>(new Set());
   const [mainImageFailed, setMainImageFailed] = useState(false);
+  const [mainVideoFailed, setMainVideoFailed] = useState(false);
   const [copiedCaption, setCopiedCaption] = useState(false);
   const [audioProgress, setAudioProgress] = useState<number | null>(null);
   const [audioStageLabel, setAudioStageLabel] = useState('');
@@ -89,6 +111,7 @@ export const MediaStage: React.FC<MediaStageProps> = ({
   const [videoFormat, setVideoFormat] = useState<VideoExportFormat>('mp4');
   const [imageFormat, setImageFormat] = useState<ImageExportFormat>('jpg');
   const [carouselViewMode, setCarouselViewMode] = useState<'grid' | 'list'>('grid');
+  const [stagePreviewMode, setStagePreviewMode] = useState<'slideshow' | 'grid'>('slideshow');
   const [brightness, setBrightness] = useState(100);
   const [contrast, setContrast] = useState(100);
   const [filterGrayscale, setFilterGrayscale] = useState(false);
@@ -101,11 +124,41 @@ export const MediaStage: React.FC<MediaStageProps> = ({
   const [zoomScale, setZoomScale] = useState(1);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
+  const [itemSizeBytes, setItemSizeBytes] = useState<Record<string, number>>({});
   const panStartRef = useRef<{ x: number; y: number; originX: number; originY: number } | null>(
     null
   );
   const downloadAbortRef = useRef<AbortController | null>(null);
   const webmSupported = isWebmEncodingSupported();
+  const isCarousel = !!(media && media.items && media.items.length > 1);
+  const currentItemForProbe = media?.items[activeIndex] || media?.items[0] || null;
+
+  useEffect(() => {
+    if (currentItemForProbe && metaSizeBytes) {
+      setItemSizeBytes((prev) => ({
+        ...prev,
+        [currentItemForProbe.id]: metaSizeBytes,
+      }));
+    }
+  }, [currentItemForProbe, metaSizeBytes]);
+
+  const selectedTotalSizeBytes = React.useMemo(() => {
+    if (!media || !isCarousel) return 0;
+    let total = 0;
+    for (const idx of selectedIndices) {
+      const item = media.items[idx];
+      if (!item) continue;
+      const knownSize = itemSizeBytes[item.id];
+      if (typeof knownSize === 'number' && knownSize > 0) {
+        total += knownSize;
+      } else {
+        total += item.type === 'video' ? 6 * 1024 * 1024 : 1.2 * 1024 * 1024;
+      }
+    }
+    return total;
+  }, [media, isCarousel, selectedIndices, itemSizeBytes]);
+
+  const formattedSelectedSizeMb = (selectedTotalSizeBytes / (1024 * 1024)).toFixed(1);
 
   useEffect(() => {
     return () => {
@@ -126,7 +179,9 @@ export const MediaStage: React.FC<MediaStageProps> = ({
     setActiveIndex(startIdx);
     setSelectedIndices(new Set([startIdx]));
     setFailedThumbIds(new Set());
+    setStagePreviewMode('slideshow');
     setMainImageFailed(false);
+    setMainVideoFailed(false);
     setCopiedCaption(false);
     setAudioProgress(null);
     setAudioStageLabel('');
@@ -147,11 +202,12 @@ export const MediaStage: React.FC<MediaStageProps> = ({
 
   useEffect(() => {
     setMainImageFailed(false);
+    setMainVideoFailed(false);
     setAudioError(null);
     setZoomScale(1);
     setPanOffset({ x: 0, y: 0 });
     setIsPanning(false);
-  }, [activeIndex]);
+  }, [activeIndex, selectedVariantIds]);
 
   useEffect(() => {
     if (!media || media.items.length <= 1) return;
@@ -179,7 +235,6 @@ export const MediaStage: React.FC<MediaStageProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [media]);
 
-  const currentItemForProbe = media?.items[activeIndex] || media?.items[0] || null;
   const currentVariantUrlForProbe = currentItemForProbe
     ? currentItemForProbe.variants?.find((v) => v.id === selectedVariantIds[currentItemForProbe.id])?.url ||
       currentItemForProbe.variants?.[0]?.url ||
@@ -352,7 +407,6 @@ export const MediaStage: React.FC<MediaStageProps> = ({
   }
 
   const activeItem: MediaItem = media.items[activeIndex] || media.items[0];
-  const isCarousel = media.items.length > 1;
   const durationLabel = formatDuration(activeItem.durationSec);
   const activeVariants = activeItem.variants && activeItem.variants.length > 0
     ? activeItem.variants
@@ -381,7 +435,7 @@ export const MediaStage: React.FC<MediaStageProps> = ({
     activeItem.type === 'video' ? videoFormat : imageFormat;
 
   const inlineMediaUrl = buildProxyUrl(
-    activeItem.mediaUrl,
+    selectedActiveVariant?.url || activeItem.mediaUrl,
     `preview_${activeItem.id}.${activeItem.type === 'video' ? 'mp4' : 'jpg'}`,
     'inline'
   );
@@ -796,13 +850,134 @@ export const MediaStage: React.FC<MediaStageProps> = ({
   };
 
   return (
-    <section className="mx-auto max-w-6xl px-4 pb-12 sm:px-6" aria-live="polite">
-      <div className="rounded-2xl border border-[#E4E4E7] bg-white p-5 sm:p-6 dark:border-[#27272A] dark:bg-[#121216]">
-        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
+    <section className="mx-auto max-w-6xl px-3 sm:px-6 pb-12" aria-live="polite">
+      <div className="rounded-2xl border border-[#E4E4E7] bg-white p-4 sm:p-6 dark:border-[#27272A] dark:bg-[#121216] shadow-sm">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8 lg:items-start">
           {/* Left Column: Studio Media Viewport + Carousel Filmstrip */}
           <div className="lg:col-span-7 space-y-4">
-            <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-[#09090B] dark:border-[#27272A]">
-              <div
+            <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-[#09090B] dark:border-[#27272A] relative">
+              {isCarousel && (
+                <div className="absolute top-3 right-3 z-30 flex items-center gap-1 rounded-lg border border-white/20 bg-black/80 p-1 backdrop-blur-sm shadow-lg">
+                  <button
+                    type="button"
+                    onClick={() => setStagePreviewMode('slideshow')}
+                    aria-label="Tampilan slideshow"
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                      stagePreviewMode === 'slideshow'
+                        ? 'bg-white text-[#09090B]'
+                        : 'text-white hover:text-white/80'
+                    }`}
+                  >
+                    Slideshow
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStagePreviewMode('grid')}
+                    aria-label="Tampilan grid thumbnail"
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                      stagePreviewMode === 'grid'
+                        ? 'bg-white text-[#09090B]'
+                        : 'text-white hover:text-white/80'
+                    }`}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Grid ({media.items.length})</span>
+                  </button>
+                </div>
+              )}
+
+              {isCarousel && stagePreviewMode === 'grid' ? (
+                <div className="max-h-[540px] min-h-[380px] overflow-y-auto p-4 sm:p-5 bg-[#09090B] grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 pt-14">
+                  {media.items.map((item, idx) => {
+                    const isActive = idx === activeIndex;
+                    const isSelected = selectedIndices.has(idx);
+                    const thumbSrc = buildProxyUrl(
+                      item.thumbnailUrl || item.mediaUrl,
+                      `thumb_${item.id}.jpg`,
+                      'inline'
+                    );
+                    const hasThumbError = failedThumbIds.has(item.id);
+
+                    return (
+                      <div
+                        key={item.id}
+                        className={`group relative overflow-hidden rounded-xl border transition-all ${
+                          isActive
+                            ? 'border-white ring-2 ring-white/60 bg-[#1A1A20]'
+                            : isSelected
+                              ? 'border-white/60 bg-[#121216]'
+                              : 'border-white/15 bg-black hover:border-white/40'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveIndex(idx);
+                            setStagePreviewMode('slideshow');
+                          }}
+                          aria-label={`Buka slide ${idx + 1} di slideshow`}
+                          className="block aspect-square w-full overflow-hidden cursor-pointer"
+                        >
+                          {hasThumbError ? (
+                            <div className="flex h-full w-full items-center justify-center bg-[#1A1A20] text-white">
+                              {item.type === 'video' ? (
+                                <Film className="h-5 w-5 text-white/70" aria-hidden="true" />
+                              ) : (
+                                <ImageIcon className="h-5 w-5 text-white/70" aria-hidden="true" />
+                              )}
+                            </div>
+                          ) : (
+                            <img
+                              src={thumbSrc}
+                              alt={`Thumbnail slide ${idx + 1}`}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedThumbIds((prev) => new Set(prev).add(item.id))
+                              }
+                              className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-200"
+                            />
+                          )}
+                        </button>
+
+                        <span className="absolute top-2 left-2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-mono-tabular text-white">
+                          {idx + 1}
+                        </span>
+
+                        <label
+                          title={isSelected ? `Batal pilih slide ${idx + 1}` : `Pilih slide ${idx + 1}`}
+                          className={`absolute top-2 right-2 flex h-6 w-6 items-center justify-center rounded border transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'border-white bg-white text-[#09090B]'
+                              : 'border-white/40 bg-black/75 text-white hover:border-white'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSlideSelected(idx)}
+                            aria-label={`Pilih slide ${idx + 1}`}
+                            className="sr-only"
+                          />
+                          {isSelected && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <motion.div
+                drag={isCarousel && zoomScale === 1 ? 'x' : false}
+                dragConstraints={{ left: 0, right: 0 }}
+                dragElastic={0.15}
+                onDragEnd={(_, info) => {
+                  if (!isCarousel) return;
+                  const swipeThreshold = 50;
+                  if (info.offset.x > swipeThreshold || info.velocity.x > 300) {
+                    setActiveIndex((prev) => (prev - 1 + media.items.length) % media.items.length);
+                  } else if (info.offset.x < -swipeThreshold || info.velocity.x < -300) {
+                    setActiveIndex((prev) => (prev + 1) % media.items.length);
+                  }
+                }}
                 onPointerDown={handlePanPointerDown}
                 onPointerMove={handlePanPointerMove}
                 onPointerUp={handlePanPointerEnd}
@@ -823,27 +998,58 @@ export const MediaStage: React.FC<MediaStageProps> = ({
                 }`}
               >
                 {activeItem.type === 'video' ? (
-                  <video
-                    key={inlineMediaUrl}
-                    src={inlineMediaUrl}
-                    poster={
-                      activeItem.thumbnailUrl
-                        ? buildProxyUrl(activeItem.thumbnailUrl, `poster_${activeItem.id}.jpg`, 'inline')
-                        : undefined
-                    }
-                    controls
-                    playsInline
-                    preload="metadata"
-                    style={{
-                      filter:
-                        brightness !== 100 || contrast !== 100
-                          ? `brightness(${brightness}%) contrast(${contrast}%)`
-                          : undefined,
-                      transform:
-                        zoomScale !== 1 ? `scale(${zoomScale})` : undefined,
-                    }}
-                    className="max-h-[540px] w-full object-contain mx-auto bg-black origin-center transition-transform duration-150 ease-out"
-                  />
+                  mainVideoFailed ? (
+                    <div className="relative flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 bg-[#09090B] p-6 text-center">
+                      {activeItem.thumbnailUrl && (
+                        <img
+                          src={buildProxyUrl(activeItem.thumbnailUrl, `poster_${activeItem.id}.jpg`, 'inline')}
+                          alt={`Poster video oleh @${media.authorUsername}`}
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 h-full w-full object-contain opacity-30"
+                        />
+                      )}
+                      <div className="relative z-10 flex flex-col items-center gap-2.5 max-w-sm rounded-xl border border-white/15 bg-black/80 px-5 py-4 backdrop-blur-sm">
+                        <Film className="h-7 w-7 text-white/80" aria-hidden="true" />
+                        <p className="text-sm font-medium text-white">
+                          Pemutar video pratinjau tidak dapat memuat aliran langsung
+                        </p>
+                        <p className="text-xs text-white/70 leading-relaxed">
+                          Anda tetap dapat mengunduh video MP4 atau mengekstrak audio melalui panel di sebelah kanan.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setMainVideoFailed(false)}
+                          className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20 transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Muat Ulang Pemutar</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <video
+                      key={inlineMediaUrl}
+                      src={inlineMediaUrl}
+                      poster={
+                        activeItem.thumbnailUrl
+                          ? buildProxyUrl(activeItem.thumbnailUrl, `poster_${activeItem.id}.jpg`, 'inline')
+                          : undefined
+                      }
+                      controls
+                      playsInline
+                      preload="metadata"
+                      onError={() => setMainVideoFailed(true)}
+                      style={{
+                        filter:
+                          brightness !== 100 || contrast !== 100
+                            ? `brightness(${brightness}%) contrast(${contrast}%)`
+                            : undefined,
+                        transform:
+                          zoomScale !== 1 ? `scale(${zoomScale})` : undefined,
+                      }}
+                      className="max-h-[540px] w-full object-contain mx-auto bg-black origin-center transition-transform duration-150 ease-out"
+                    />
+                  )
                 ) : mainImageFailed ? (
                   <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 bg-[#F4F4F5] dark:bg-[#121216] p-6 text-center">
                     <ImageIcon className="h-8 w-8 text-[#52525B] dark:text-[#A1A1AA]" aria-hidden="true" />
@@ -943,11 +1149,14 @@ export const MediaStage: React.FC<MediaStageProps> = ({
                     </button>
                   </>
                 )}
-              </div>
+              </motion.div>
+              )}
 
               {(() => {
                 const safeInstagramUrl = extractValidInstagramUrl(media.sourceUrl);
-                const showZoomControls = !(activeItem.type === 'image' && mainImageFailed);
+                const showZoomControls =
+                  !(activeItem.type === 'image' && mainImageFailed) &&
+                  !(activeItem.type === 'video' && mainVideoFailed);
                 if (!safeInstagramUrl && !showZoomControls) return null;
 
                 return (
@@ -1456,58 +1665,100 @@ export const MediaStage: React.FC<MediaStageProps> = ({
           {/* Right Column: Metadata & Download Controls */}
           <div className="lg:col-span-5 flex flex-col justify-between space-y-6">
             <div className="space-y-5">
-              {/* Zero-Pill Unboxed Metadata */}
-              <div>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[#52525B] dark:text-[#A1A1AA]">
-                  <span className="font-medium text-[#09090B] dark:text-[#FAFAFA]">@{media.authorUsername}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{formatMediaKindLabel(media.mediaType)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono-tabular">
-                    {media.items.length} {media.items.length > 1 ? 'slide' : 'berkas'}
-                  </span>
-                  {durationLabel && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-tabular">{durationLabel}</span>
-                    </>
+              {/* Dedicated Metadata Context Panel */}
+              <div className="rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-4 dark:border-[#27272A] dark:bg-[#09090B]">
+                <div className="flex items-center justify-between gap-2 border-b border-[#E4E4E7] dark:border-[#27272A] pb-3">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                    <FileText className="h-4 w-4 text-[#52525B] dark:text-[#A1A1AA]" aria-hidden="true" />
+                    <span>Panel Konteks & Metadata Postingan</span>
+                  </div>
+                  {media.shortcode && (
+                    <span className="rounded-md border border-[#E4E4E7] bg-white px-2 py-0.5 text-[11px] font-mono-tabular text-[#52525B] dark:border-[#27272A] dark:bg-[#121216] dark:text-[#A1A1AA]">
+                      /{media.shortcode}
+                    </span>
                   )}
                 </div>
 
-                <h2 className="mt-2 font-display text-xl font-semibold text-[#09090B] dark:text-[#FAFAFA] balance-text">
-                  {media.authorFullName
-                    ? `${media.authorFullName} (@${media.authorUsername})`
-                    : `@${media.authorUsername}`}
-                </h2>
-              </div>
-
-              {/* Caption Box */}
-              <div className="border-t border-[#E4E4E7] dark:border-[#27272A] pt-4">
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">Caption Postingan</span>
-                  {media.caption && (
-                    <button
-                      type="button"
-                      onClick={handleCopyCaption}
-                      className="inline-flex items-center gap-1.5 text-xs text-[#09090B] dark:text-[#FAFAFA] hover:underline underline-offset-4 cursor-pointer"
+                <div className="space-y-3 text-xs">
+                  {/* Author Row */}
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[#52525B] dark:text-[#A1A1AA] flex items-center gap-1.5">
+                      <User className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Akun Pembuat</span>
+                    </span>
+                    <a
+                      href={`https://www.instagram.com/${media.authorUsername}/`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline flex items-center gap-1"
                     >
-                      {copiedCaption ? (
-                        <>
-                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Tersalin</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3.5 w-3.5 text-[#52525B] dark:text-[#A1A1AA]" aria-hidden="true" />
-                          <span>Salin Caption</span>
-                        </>
+                      <span>@{media.authorUsername}</span>
+                      {media.authorFullName && (
+                        <span className="text-[#52525B] dark:text-[#A1A1AA] font-normal">
+                          ({media.authorFullName})
+                        </span>
                       )}
-                    </button>
+                      <ExternalLink className="h-3 w-3 text-[#52525B]" aria-hidden="true" />
+                    </a>
+                  </div>
+
+                  {/* Timestamp Row */}
+                  {media.timestamp && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[#52525B] dark:text-[#A1A1AA] flex items-center gap-1.5">
+                        <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Waktu Unggah</span>
+                      </span>
+                      <span className="font-mono-tabular text-[#09090B] dark:text-[#FAFAFA]">
+                        {formatPostTimestamp(media.timestamp)}
+                      </span>
+                    </div>
                   )}
+
+                  {/* Media Type & Slide Count Row */}
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[#52525B] dark:text-[#A1A1AA]">Jenis Konten</span>
+                    <span className="font-mono-tabular text-[#09090B] dark:text-[#FAFAFA]">
+                      {formatMediaKindLabel(media.mediaType)} · {media.items.length} {media.items.length > 1 ? 'slide' : 'berkas'}
+                    </span>
+                  </div>
                 </div>
-                <p className="max-h-36 overflow-y-auto text-sm text-[#27272A] dark:text-[#D4D4D8] leading-relaxed whitespace-pre-line">
-                  {media.caption || 'Tidak ada caption pada media ini.'}
-                </p>
+
+                {/* Caption Box */}
+                <div className="border-t border-[#E4E4E7] dark:border-[#27272A] pt-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">
+                      <span>Caption Asli</span>
+                      {media.caption && (
+                        <span className="font-mono-tabular text-[11px] text-[#71717A]">
+                          ({media.caption.length} karakter)
+                        </span>
+                      )}
+                    </div>
+                    {media.caption && (
+                      <button
+                        type="button"
+                        onClick={handleCopyCaption}
+                        className="inline-flex items-center gap-1 text-xs text-[#09090B] dark:text-[#FAFAFA] hover:underline underline-offset-4 cursor-pointer"
+                      >
+                        {copiedCaption ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                            <span>Tersalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3 text-[#52525B] dark:text-[#A1A1AA]" aria-hidden="true" />
+                            <span>Salin</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  <p className="max-h-36 overflow-y-auto rounded-lg border border-[#E4E4E7] bg-white p-3 text-xs text-[#27272A] dark:border-[#27272A] dark:bg-[#121216] dark:text-[#D4D4D8] leading-relaxed whitespace-pre-line">
+                    {media.caption || 'Tidak ada caption pada postingan ini.'}
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -1698,6 +1949,15 @@ export const MediaStage: React.FC<MediaStageProps> = ({
 
               {isCarousel && (
                 <div className="space-y-2.5">
+                  <div className="flex items-center justify-between text-xs px-1 text-[#52525B] dark:text-[#A1A1AA] font-mono-tabular">
+                    <span>Ringkasan Pilihan:</span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 font-medium text-[#09090B] dark:border-[#27272A] dark:bg-[#121216] dark:text-[#FAFAFA]">
+                      <span>{selectedIndices.size} slide dipilih</span>
+                      <span aria-hidden="true">·</span>
+                      <span>~{formattedSelectedSizeMb} MB</span>
+                    </span>
+                  </div>
+
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <button
                       type="button"

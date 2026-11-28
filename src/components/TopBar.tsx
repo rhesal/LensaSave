@@ -1,16 +1,18 @@
 import React from 'react';
-import { KeyRound } from 'lucide-react';
+import { BarChart3, KeyRound } from 'lucide-react';
 
 interface TopBarProps {
   hasActiveSession: boolean;
   historyCount: number;
   onOpenSessionModal: () => void;
+  onOpenVisitorStats: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   hasActiveSession,
   historyCount,
   onOpenSessionModal,
+  onOpenVisitorStats,
 }) => {
   return (
     <header className="sticky top-0 z-30 border-b border-[#E4E4E7] bg-[#FAFAFA]/95 dark:border-[#27272A] dark:bg-[#09090B]/95 backdrop-blur-md">
@@ -43,7 +45,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           </a>
         </nav>
 
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenVisitorStats}
+            className="inline-flex items-center gap-2 rounded-lg border border-[#E4E4E7] bg-white px-3.5 py-2 text-xs font-medium text-[#09090B] hover:bg-[#F4F4F5] hover:border-[#D4D4D8] dark:border-[#27272A] dark:bg-[#121216] dark:text-[#FAFAFA] dark:hover:bg-[#1A1A20] dark:hover:border-[#3F3F46] transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#09090B] dark:focus-visible:ring-[#FAFAFA]"
+          >
+            <BarChart3 className="h-3.5 w-3.5 text-[#52525B] dark:text-[#A1A1AA]" aria-hidden="true" />
+            <span>Statistik</span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenSessionModal}

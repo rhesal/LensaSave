@@ -22,12 +22,14 @@ export class InstagramResolveError extends Error {
 }
 
 export interface ParsedInstagramTarget {
-  kind: 'post' | 'reel' | 'story' | 'highlight';
+  kind: 'post' | 'reel' | 'story' | 'highlight' | 'share';
   canonicalUrl: string;
+  originalUrl?: string;
   shortcode?: string;
   username?: string;
   storyId?: string;
   highlightId?: string;
+  shareCode?: string;
   targetSlideIndex?: number;
 }
 
@@ -56,6 +58,33 @@ export function isAllowedMediaUrl(rawUrl: string): boolean {
       host === 'fbcdn.net' ||
       host.endsWith('.fbcdn.net')
     );
+  } catch {
+    return false;
+  }
+}
+
+export function isRealMediaAssetUrl(rawUrl: string): boolean {
+  if (!isAllowedMediaUrl(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.toLowerCase();
+
+    if (host === 'static.cdninstagram.com' || host.startsWith('static.')) {
+      return false;
+    }
+    if (
+      pathname.includes('/rsrc.php') ||
+      pathname.startsWith('/images/') ||
+      pathname.startsWith('/static/') ||
+      pathname.startsWith('/accounts/') ||
+      pathname.endsWith('.ico') ||
+      pathname.endsWith('.svg')
+    ) {
+      return false;
+    }
+
+    return true;
   } catch {
     return false;
   }
@@ -146,6 +175,20 @@ export function parseInstagramUrl(rawUrl: string): ParsedInstagramTarget {
     };
   }
 
+  // /share/{code} or /share/{type}/{code}
+  if (segments[0] === 'share' && segments[1]) {
+    const shareCode = (segments[2] || segments[1]).replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!shareCode) {
+      throw new InstagramResolveError('Kode tautan bagikan Instagram tidak valid.', 400, 'INVALID_URL');
+    }
+    return {
+      kind: 'share',
+      shareCode,
+      canonicalUrl: parsed.toString(),
+      originalUrl: parsed.toString(),
+    };
+  }
+
   // /p/{shortcode}, /reel/{shortcode}, /reels/{shortcode}, /tv/{shortcode}
   // or /{username}/p/{shortcode}, /{username}/reel/{shortcode}
   let typeSegmentIndex = -1;
@@ -171,11 +214,12 @@ export function parseInstagramUrl(rawUrl: string): ParsedInstagramTarget {
       shortcode,
       targetSlideIndex,
       canonicalUrl: `https://www.instagram.com/${segType === 'p' ? 'p' : 'reel'}/${shortcode}/`,
+      originalUrl: parsed.toString(),
     };
   }
 
   throw new InstagramResolveError(
-    'Format tautan belum dikenali. Gunakan tautan Post (/p/...), Reels (/reel/...), atau Story (/stories/...).',
+    'Format tautan belum dikenali. Gunakan tautan Post (/p/...), Reels (/reel/...), Share (/share/...), atau Story (/stories/...).',
     400,
     'INVALID_URL'
   );
@@ -317,13 +361,13 @@ function extractDashAudioUrl(dashXml?: string): string | undefined {
   const baseUrlMatch = audioSetMatch[0].match(/<BaseURL>([\s\S]*?)<\/BaseURL>/i);
   if (!baseUrlMatch?.[1]) return undefined;
   const url = decodeHtmlEntities(baseUrlMatch[1].trim());
-  return isAllowedMediaUrl(url) ? url : undefined;
+  return isRealMediaAssetUrl(url) ? url : undefined;
 }
 
 function pickBestCandidate(candidates?: Array<{ url?: string; width?: number; height?: number }>) {
   if (!Array.isArray(candidates) || candidates.length === 0) return undefined;
   const sorted = [...candidates]
-    .filter((c) => c?.url && isAllowedMediaUrl(c.url))
+    .filter((c) => c?.url && isRealMediaAssetUrl(c.url))
     .sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0));
   return sorted[0];
 }
@@ -333,7 +377,7 @@ function buildVariantsFromCandidates(
 ): MediaVariant[] {
   if (!Array.isArray(candidates) || candidates.length === 0) return [];
   const sorted = [...candidates]
-    .filter((c): c is { url: string; width?: number; height?: number } => Boolean(c?.url && isAllowedMediaUrl(c.url)))
+    .filter((c): c is { url: string; width?: number; height?: number } => Boolean(c?.url && isRealMediaAssetUrl(c.url)))
     .sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0));
 
   const seenKeys = new Set<string>();
@@ -380,7 +424,7 @@ function mapApiV1ItemToResolved(
 
   const username = item.user?.username || target.username || 'instagram_user';
   const fullName = item.user?.full_name || undefined;
-  const avatar = item.user?.profile_pic_url && isAllowedMediaUrl(item.user.profile_pic_url)
+  const avatar = item.user?.profile_pic_url && isRealMediaAssetUrl(item.user.profile_pic_url)
     ? item.user.profile_pic_url
     : undefined;
   const caption = item.caption?.text || '';
@@ -486,7 +530,7 @@ function mapShortcodeMediaToResolved(
   const username = media.owner?.username || 'instagram_user';
   const fullName = media.owner?.full_name || undefined;
   const avatar =
-    media.owner?.profile_pic_url && isAllowedMediaUrl(media.owner.profile_pic_url)
+    media.owner?.profile_pic_url && isRealMediaAssetUrl(media.owner.profile_pic_url)
       ? media.owner.profile_pic_url
       : undefined;
   const caption =
@@ -507,7 +551,7 @@ function mapShortcodeMediaToResolved(
       const isVid = Boolean(node.is_video && node.video_url);
       const mediaUrl = isVid ? node.video_url : node.display_url;
       const thumbUrl = node.display_url || mediaUrl;
-      if (mediaUrl && isAllowedMediaUrl(mediaUrl)) {
+      if (mediaUrl && isRealMediaAssetUrl(mediaUrl)) {
         const w = node.dimensions?.width;
         const h = node.dimensions?.height;
         items.push({
@@ -515,7 +559,7 @@ function mapShortcodeMediaToResolved(
           index: idx,
           type: isVid ? 'video' : 'image',
           mediaUrl,
-          thumbnailUrl: isAllowedMediaUrl(thumbUrl) ? thumbUrl : mediaUrl,
+          thumbnailUrl: isRealMediaAssetUrl(thumbUrl) ? thumbUrl : mediaUrl,
           audioUrl: extractDashAudioUrl(node.dash_info?.video_dash_manifest),
           width: w,
           height: h,
@@ -530,7 +574,7 @@ function mapShortcodeMediaToResolved(
     const isVid = Boolean(media.is_video && media.video_url);
     const mediaUrl = isVid ? media.video_url : media.display_url;
     const thumbUrl = media.display_url || mediaUrl;
-    if (mediaUrl && isAllowedMediaUrl(mediaUrl)) {
+    if (mediaUrl && isRealMediaAssetUrl(mediaUrl)) {
       const w = media.dimensions?.width;
       const h = media.dimensions?.height;
       items.push({
@@ -538,7 +582,7 @@ function mapShortcodeMediaToResolved(
         index: 0,
         type: isVid ? 'video' : 'image',
         mediaUrl,
-        thumbnailUrl: isAllowedMediaUrl(thumbUrl) ? thumbUrl : mediaUrl,
+        thumbnailUrl: isRealMediaAssetUrl(thumbUrl) ? thumbUrl : mediaUrl,
         audioUrl: extractDashAudioUrl(media.dash_info?.video_dash_manifest),
         width: w,
         height: h,
@@ -591,37 +635,57 @@ function buildHeaders(cookie?: string, extra: Record<string, string> = {}): Reco
 }
 
 async function tryApiV1MediaInfo(
-  shortcode: string,
+  target: ParsedInstagramTarget,
   cookie?: string
 ): Promise<ResolvedMedia | null> {
-  if (!cookie) return null;
-  const mediaId = shortcodeToMediaId(shortcode);
+  if (!cookie || !target.shortcode) return null;
+  const mediaId = shortcodeToMediaId(target.shortcode);
   if (!mediaId || mediaId === '0') return null;
 
-  const res = await safeFetchWithRedirectCheck(
+  const endpoints = [
     `https://www.instagram.com/api/v1/media/${mediaId}/info/`,
-    {
-      headers: buildHeaders(cookie, {
-        'X-IG-App-ID': IG_APP_ID,
-        Accept: '*/*',
-        Referer: `https://www.instagram.com/p/${shortcode}/`,
-      }),
-    }
-  );
+    `https://i.instagram.com/api/v1/media/${mediaId}/info/`,
+  ];
 
-  if (!res.ok) return null;
-  const json = (await res.json()) as { items?: Array<Record<string, any>> };
-  const first = json?.items?.[0];
-  if (!first) return null;
-  return mapApiV1ItemToResolved(first, {
-    kind: first.product_type === 'clips' ? 'reel' : 'post',
-    shortcode,
-    canonicalUrl: `https://www.instagram.com/p/${shortcode}/`,
-  });
+  for (const endpoint of endpoints) {
+    try {
+      const res = await safeFetchWithRedirectCheck(endpoint, {
+        headers: buildHeaders(cookie, {
+          'X-IG-App-ID': IG_APP_ID,
+          Accept: '*/*',
+          Referer: target.canonicalUrl,
+        }),
+      });
+
+      if (!res.ok) continue;
+      const json = (await res.json()) as { items?: Array<Record<string, any>> };
+      const first = json?.items?.[0];
+      if (!first) continue;
+      const mapped = mapApiV1ItemToResolved(first, {
+        ...target,
+        kind: first.product_type === 'clips' ? 'reel' : target.kind,
+      });
+      if (mapped) return mapped;
+    } catch {
+      // Try next endpoint
+    }
+  }
+
+  return null;
 }
 
 const EMBED_SSR_UA =
   'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
+
+function isEmbedUnavailableHtml(html: string): boolean {
+  const lower = html.toLowerCase();
+  return (
+    lower.includes('the link to this photo or video may be broken') ||
+    lower.includes('post may have been removed') ||
+    lower.includes("sorry, this page isn't available") ||
+    lower.includes('embeds are disabled')
+  );
+}
 
 function extractContextJsonShortcodeMedia(html: string): Record<string, any> | null {
   const ctxMatch = html.match(/"contextJSON"\s*:\s*"((?:[^"\\]|\\.)*)"/);
@@ -686,8 +750,8 @@ function parseEmbedHtmlToResolved(
   const rawVideoUrl = videoMatch?.[1] ? decodeJsonStringEscapes(decodeHtmlEntities(videoMatch[1])) : undefined;
   const rawImgUrl = imgMatch?.[1] ? decodeJsonStringEscapes(decodeHtmlEntities(imgMatch[1])) : undefined;
 
-  const validVideoUrl = rawVideoUrl && isAllowedMediaUrl(rawVideoUrl) ? rawVideoUrl : undefined;
-  const validImgUrl = rawImgUrl && isAllowedMediaUrl(rawImgUrl) ? rawImgUrl : undefined;
+  const validVideoUrl = rawVideoUrl && isRealMediaAssetUrl(rawVideoUrl) ? rawVideoUrl : undefined;
+  const validImgUrl = rawImgUrl && isRealMediaAssetUrl(rawImgUrl) ? rawImgUrl : undefined;
 
   if (!validVideoUrl && !validImgUrl) return null;
 
@@ -726,11 +790,24 @@ function parseEmbedHtmlToResolved(
 async function tryEmbedExtraction(
   target: ParsedInstagramTarget,
   cookie?: string
-): Promise<{ media: ResolvedMedia; fromStructuredJson: boolean } | null> {
-  if (!target.shortcode) return null;
-  const embedUrl = `https://www.instagram.com/p/${target.shortcode}/embed/captioned/`;
+): Promise<{
+  result: { media: ResolvedMedia; fromStructuredJson: boolean } | null;
+  unavailable: boolean;
+}> {
+  if (!target.shortcode) return { result: null, unavailable: false };
 
-  // 1. Request SSR embed HTML (Instagram serves full contextJSON + sidecar slides cleanly)
+  const embedUrls =
+    target.kind === 'reel'
+      ? [
+          `https://www.instagram.com/reel/${target.shortcode}/embed/captioned/`,
+          `https://www.instagram.com/p/${target.shortcode}/embed/captioned/`,
+          `https://www.instagram.com/reel/${target.shortcode}/embed/`,
+        ]
+      : [
+          `https://www.instagram.com/p/${target.shortcode}/embed/captioned/`,
+          `https://www.instagram.com/p/${target.shortcode}/embed/`,
+        ];
+
   const ssrHeaders: Record<string, string> = {
     'User-Agent': EMBED_SSR_UA,
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -740,22 +817,30 @@ async function tryEmbedExtraction(
     ssrHeaders.Cookie = cookie;
   }
 
-  const ssrRes = await safeFetchWithRedirectCheck(embedUrl, { headers: ssrHeaders }).catch(() => null);
   let fallbackResult: { media: ResolvedMedia; fromStructuredJson: boolean } | null = null;
+  let unavailable = false;
 
-  if (ssrRes?.ok) {
+  // 1. Request SSR embed HTML across prioritized Reel/Post embed URLs
+  for (const embedUrl of embedUrls) {
+    const ssrRes = await safeFetchWithRedirectCheck(embedUrl, { headers: ssrHeaders }).catch(() => null);
+    if (!ssrRes?.ok) continue;
+
     const ssrHtml = await ssrRes.text();
+    if (isEmbedUnavailableHtml(ssrHtml)) {
+      unavailable = true;
+    }
+
     const parsedSsr = parseEmbedHtmlToResolved(ssrHtml, target);
     if (parsedSsr?.fromStructuredJson) {
-      return parsedSsr;
+      return { result: parsedSsr, unavailable: false };
     }
-    if (parsedSsr) {
+    if (!fallbackResult && parsedSsr) {
       fallbackResult = parsedSsr;
     }
   }
 
-  // 2. Fallback to standard desktop embed request if SSR probe didn't yield structured JSON
-  const desktopRes = await safeFetchWithRedirectCheck(embedUrl, {
+  // 2. Fallback to standard desktop embed request if SSR probes didn't yield structured JSON
+  const desktopRes = await safeFetchWithRedirectCheck(embedUrls[0], {
     headers: buildHeaders(cookie, {
       Referer: 'https://www.instagram.com/',
     }),
@@ -763,16 +848,19 @@ async function tryEmbedExtraction(
 
   if (desktopRes?.ok) {
     const desktopHtml = await desktopRes.text();
+    if (isEmbedUnavailableHtml(desktopHtml)) {
+      unavailable = true;
+    }
     const parsedDesktop = parseEmbedHtmlToResolved(desktopHtml, target);
     if (parsedDesktop?.fromStructuredJson) {
-      return parsedDesktop;
+      return { result: parsedDesktop, unavailable: false };
     }
     if (!fallbackResult && parsedDesktop) {
       fallbackResult = parsedDesktop;
     }
   }
 
-  return fallbackResult;
+  return { result: fallbackResult, unavailable };
 }
 
 async function tryPublicGraphQL(
@@ -780,38 +868,60 @@ async function tryPublicGraphQL(
   cookie?: string
 ): Promise<ResolvedMedia | null> {
   if (!target.shortcode) return null;
-  const docIds = ['8845758582119845', '10015901848480474'];
+  const docIds = ['8845758582119845', '10015901848480474', '9496392173716084'];
+  const endpoints = [
+    'https://www.instagram.com/api/graphql',
+    'https://www.instagram.com/graphql/query',
+  ];
 
-  for (const docId of docIds) {
-    try {
-      const body = new URLSearchParams({
-        variables: JSON.stringify({ shortcode: target.shortcode }),
-        doc_id: docId,
-      });
+  for (const endpoint of endpoints) {
+    for (const docId of docIds) {
+      try {
+        const body = new URLSearchParams({
+          lsd: 'AVqbxe3J_YA',
+          variables: JSON.stringify({ shortcode: target.shortcode }),
+          doc_id: docId,
+        });
 
-      const res = await safeFetchWithRedirectCheck('https://www.instagram.com/graphql/query', {
-        method: 'POST',
-        headers: buildHeaders(cookie, {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'X-IG-App-ID': IG_APP_ID,
-          'X-FB-LSD': 'AVqbxe3J_YA',
-          Referer: target.canonicalUrl,
-          Accept: '*/*',
-        }),
-        body: body.toString(),
-      });
+        const res = await safeFetchWithRedirectCheck(endpoint, {
+          method: 'POST',
+          headers: buildHeaders(cookie, {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'X-IG-App-ID': IG_APP_ID,
+            'X-FB-LSD': 'AVqbxe3J_YA',
+            'X-FB-Friendly-Name': 'PolarisPostActionLoadPostQueryQuery',
+            Referer: target.canonicalUrl,
+            Accept: '*/*',
+          }),
+          body: body.toString(),
+        });
 
-      if (!res.ok) continue;
-      const json = (await res.json()) as {
-        data?: { xdt_shortcode_media?: Record<string, any>; shortcode_media?: Record<string, any> };
-      };
-      const media = json?.data?.xdt_shortcode_media || json?.data?.shortcode_media;
-      if (media) {
-        const mapped = mapShortcodeMediaToResolved(media, target);
-        if (mapped) return mapped;
+        if (!res.ok) continue;
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('json')) continue;
+
+        const json = (await res.json()) as {
+          data?: {
+            xdt_shortcode_media?: Record<string, any>;
+            shortcode_media?: Record<string, any>;
+            xdt_api__v1__media__shortcode__web_info?: { items?: Array<Record<string, any>> };
+          };
+        };
+
+        const xdtItem = json?.data?.xdt_api__v1__media__shortcode__web_info?.items?.[0];
+        if (xdtItem) {
+          const mapped = mapApiV1ItemToResolved(xdtItem, target);
+          if (mapped) return mapped;
+        }
+
+        const media = json?.data?.xdt_shortcode_media || json?.data?.shortcode_media;
+        if (media) {
+          const mapped = mapShortcodeMediaToResolved(media, target);
+          if (mapped) return mapped;
+        }
+      } catch {
+        // Continue to next doc_id or endpoint
       }
-    } catch {
-      // Continue to next doc_id or fallback strategy
     }
   }
   return null;
@@ -822,59 +932,69 @@ async function tryDirectHtmlPageExtraction(
   cookie?: string
 ): Promise<ResolvedMedia | null> {
   if (!target.shortcode) return null;
-  const res = await safeFetchWithRedirectCheck(target.canonicalUrl, {
-    headers: buildHeaders(cookie, {
-      'Sec-Fetch-Mode': 'navigate',
-      'Sec-Fetch-Dest': 'document',
-    }),
-  });
-  if (!res.ok) return null;
-  const html = await res.text();
 
-  const xdtItems = extractBalancedJsonObject(html, /"xdt_api__v1__media__shortcode__web_info"\s*:/);
-  if (Array.isArray(xdtItems?.items) && xdtItems.items[0]) {
-    const mapped = mapApiV1ItemToResolved(xdtItems.items[0], target);
-    if (mapped) return mapped;
+  const candidateUrls = Array.from(
+    new Set([target.originalUrl, target.canonicalUrl].filter((u): u is string => Boolean(u)))
+  );
+
+  for (const pageUrl of candidateUrls) {
+    const res = await safeFetchWithRedirectCheck(pageUrl, {
+      headers: buildHeaders(cookie, {
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Dest': 'document',
+      }),
+    }).catch(() => null);
+
+    if (!res?.ok) continue;
+    const html = await res.text();
+
+    const xdtItems = extractBalancedJsonObject(html, /"xdt_api__v1__media__shortcode__web_info"\s*:/);
+    if (Array.isArray(xdtItems?.items) && xdtItems.items[0]) {
+      const mapped = mapApiV1ItemToResolved(xdtItems.items[0], target);
+      if (mapped) return mapped;
+    }
+
+    const shortcodeMedia = extractBalancedJsonObject(html, /"shortcode_media"\s*:/);
+    if (shortcodeMedia) {
+      const mapped = mapShortcodeMediaToResolved(shortcodeMedia, target);
+      if (mapped) return mapped;
+    }
+
+    // OpenGraph meta tag fallback (strictly filtering out static rsrc.php logos)
+    const ogVideo = html.match(/<meta[^>]+property="og:video(?::secure_url)?"[^>]+content="([^"]+)"/i)?.[1];
+    const ogImage = html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/i)?.[1];
+    const ogDesc = html.match(/<meta[^>]+property="og:description"[^>]+content="([^"]+)"/i)?.[1];
+    const ogTitle = html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i)?.[1];
+
+    const cleanVideo = ogVideo ? decodeHtmlEntities(ogVideo) : undefined;
+    const cleanImage = ogImage ? decodeHtmlEntities(ogImage) : undefined;
+    const validVideo = cleanVideo && isRealMediaAssetUrl(cleanVideo) ? cleanVideo : undefined;
+    const validImage = cleanImage && isRealMediaAssetUrl(cleanImage) ? cleanImage : undefined;
+
+    if (!validVideo && !validImage) continue;
+
+    const authorMatch = ogTitle?.match(/@([a-zA-Z0-9._]+)/) || ogDesc?.match(/-\s*([a-zA-Z0-9._]+)\s+on\s+Instagram/i);
+
+    return {
+      id: target.shortcode,
+      sourceUrl: target.canonicalUrl,
+      mediaType: validVideo ? (target.kind === 'reel' ? 'reel' : 'post') : 'post',
+      shortcode: target.shortcode,
+      authorUsername: authorMatch?.[1] || 'instagram_user',
+      caption: ogDesc ? decodeHtmlEntities(ogDesc) : '',
+      items: [
+        {
+          id: `${target.shortcode}_0`,
+          index: 0,
+          type: validVideo ? 'video' : 'image',
+          mediaUrl: validVideo || validImage!,
+          thumbnailUrl: validImage || validVideo!,
+        },
+      ],
+    };
   }
 
-  const shortcodeMedia = extractBalancedJsonObject(html, /"shortcode_media"\s*:/);
-  if (shortcodeMedia) {
-    const mapped = mapShortcodeMediaToResolved(shortcodeMedia, target);
-    if (mapped) return mapped;
-  }
-
-  // OpenGraph meta tag fallback
-  const ogVideo = html.match(/<meta[^>]+property="og:video(?::secure_url)?"[^>]+content="([^"]+)"/i)?.[1];
-  const ogImage = html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/i)?.[1];
-  const ogDesc = html.match(/<meta[^>]+property="og:description"[^>]+content="([^"]+)"/i)?.[1];
-  const ogTitle = html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i)?.[1];
-
-  const cleanVideo = ogVideo ? decodeHtmlEntities(ogVideo) : undefined;
-  const cleanImage = ogImage ? decodeHtmlEntities(ogImage) : undefined;
-  const validVideo = cleanVideo && isAllowedMediaUrl(cleanVideo) ? cleanVideo : undefined;
-  const validImage = cleanImage && isAllowedMediaUrl(cleanImage) ? cleanImage : undefined;
-
-  if (!validVideo && !validImage) return null;
-
-  const authorMatch = ogTitle?.match(/@([a-zA-Z0-9._]+)/) || ogDesc?.match(/-\s*([a-zA-Z0-9._]+)\s+on\s+Instagram/i);
-
-  return {
-    id: target.shortcode,
-    sourceUrl: target.canonicalUrl,
-    mediaType: validVideo ? (target.kind === 'reel' ? 'reel' : 'post') : 'post',
-    shortcode: target.shortcode,
-    authorUsername: authorMatch?.[1] || 'instagram_user',
-    caption: ogDesc ? decodeHtmlEntities(ogDesc) : '',
-    items: [
-      {
-        id: `${target.shortcode}_0`,
-        index: 0,
-        type: validVideo ? 'video' : 'image',
-        mediaUrl: validVideo || validImage!,
-        thumbnailUrl: validImage || validVideo!,
-      },
-    ],
-  };
+  return null;
 }
 
 async function resolveStoryOrHighlight(
@@ -1048,52 +1168,153 @@ async function resolveStoryOrHighlight(
   };
 }
 
-export async function resolveInstagramMedia(
-  rawUrl: string,
-  rawSessionCookie?: string
-): Promise<ResolvedMedia> {
-  const target = parseInstagramUrl(rawUrl);
-  const cookie = sanitizeSessionCookie(rawSessionCookie);
+async function resolveShareTarget(
+  target: ParsedInstagramTarget,
+  cookie?: string
+): Promise<ParsedInstagramTarget> {
+  const res = await safeFetchWithRedirectCheck(target.canonicalUrl, {
+    headers: buildHeaders(cookie, {
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Dest': 'document',
+    }),
+  }).catch(() => null);
 
-  if (target.kind === 'story' || target.kind === 'highlight') {
-    return resolveStoryOrHighlight(target, cookie);
+  if (res) {
+    // Check final URL after redirects first
+    if (res.url && !res.url.includes('/share/')) {
+      try {
+        const reparsed = parseInstagramUrl(res.url);
+        if (reparsed.kind !== 'share') return reparsed;
+      } catch {
+        // Ignore and inspect HTML canonical
+      }
+    }
+
+    if (res.ok) {
+      const html = await res.text();
+      const canonicalHref =
+        html.match(/<link[^>]+rel="canonical"[^>]+href="([^"]+)"/i)?.[1] ||
+        html.match(/<meta[^>]+property="og:url"[^>]+content="([^"]+)"/i)?.[1] ||
+        html.match(/"canonical_url"\s*:\s*"([^"]+)"/i)?.[1];
+
+      if (canonicalHref) {
+        const cleaned = decodeJsonStringEscapes(decodeHtmlEntities(canonicalHref));
+        if (!cleaned.includes('/share/')) {
+          try {
+            const reparsed = parseInstagramUrl(cleaned);
+            if (reparsed.kind !== 'share') return reparsed;
+          } catch {
+            // Fall through
+          }
+        }
+      }
+    }
   }
 
-  const shortcode = target.shortcode!;
+  throw new InstagramResolveError(
+    'Tautan bagikan (/share/) Instagram tidak dapat diarahkan ke postingan target. Buka tautan di Instagram lalu salin tautan Reels/Post (/reel/... atau /p/...).',
+    404,
+    'NOT_FOUND'
+  );
+}
 
+function getServerSessionCookies(): string[] {
+  const rawSources = [
+    process.env.IG_SESSION_COOKIES,
+    process.env.IG_SESSION_COOKIE,
+    process.env.INSTAGRAM_SESSION_COOKIE,
+  ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+  const tokens = rawSources
+    .flatMap((entry) => entry.split(/[\n,]+/))
+    .map((entry) => sanitizeSessionCookie(entry))
+    .filter((cookie): cookie is string => Boolean(cookie));
+
+  return Array.from(new Set(tokens));
+}
+
+async function resolvePostOrReelAttempt(
+  target: ParsedInstagramTarget,
+  cookie?: string
+): Promise<{ media: ResolvedMedia | null; embedUnavailable: boolean }> {
   // 1. Authenticated API v1 when session cookie is provided
   if (cookie) {
-    const apiV1 = await tryApiV1MediaInfo(shortcode, cookie).catch(() => null);
-    if (apiV1) return apiV1;
+    const apiV1 = await tryApiV1MediaInfo(target, cookie).catch(() => null);
+    if (apiV1) return { media: apiV1, embedUnavailable: false };
   }
 
   // 2. Public Embed endpoint (works cleanly for public Posts, Carousels, Reels)
-  const fromEmbed = await tryEmbedExtraction(target, cookie).catch(() => null);
+  const embedOutcome = await tryEmbedExtraction(target, cookie).catch(() => ({
+    result: null,
+    unavailable: false,
+  }));
+  const fromEmbed = embedOutcome.result;
   if (fromEmbed && (fromEmbed.fromStructuredJson || fromEmbed.media.items.length > 1)) {
-    return fromEmbed.media;
+    return { media: fromEmbed.media, embedUnavailable: false };
   }
 
   // 3. Public GraphQL endpoint (preserves full multi-slide edge_sidecar_to_children)
   const fromGraphql = await tryPublicGraphQL(target, cookie).catch(() => null);
-  if (fromGraphql) return fromGraphql;
+  if (fromGraphql) return { media: fromGraphql, embedUnavailable: false };
 
   // 4. Direct HTML page & OpenGraph fallback
   const fromHtml = await tryDirectHtmlPageExtraction(target, cookie).catch(() => null);
-  if (fromHtml) return fromHtml;
+  if (fromHtml) return { media: fromHtml, embedUnavailable: false };
 
   // 5. Fallback to 1-item DOM embed match if GraphQL & HTML did not resolve
-  if (fromEmbed) return fromEmbed.media;
+  if (fromEmbed) return { media: fromEmbed.media, embedUnavailable: false };
 
-  if (!cookie) {
-    throw new InstagramResolveError(
-      'Media tidak dapat diambil secara publik (mungkin akun privat, dibatasi usia, atau sedang dibatasi Instagram). Coba tambahkan Session Cookie opsional di Pengaturan Sesi.',
-      401,
-      'AUTH_REQUIRED'
-    );
+  return { media: null, embedUnavailable: embedOutcome.unavailable };
+}
+
+export async function resolveInstagramMedia(
+  rawUrl: string,
+  rawSessionCookie?: string
+): Promise<ResolvedMedia> {
+  let target = parseInstagramUrl(rawUrl);
+  const userCookie = sanitizeSessionCookie(rawSessionCookie);
+  const serverCookies = getServerSessionCookies();
+
+  if (target.kind === 'share') {
+    target = await resolveShareTarget(target, userCookie || serverCookies[0]);
+  }
+
+  if (target.kind === 'story' || target.kind === 'highlight') {
+    if (userCookie) {
+      return resolveStoryOrHighlight(target, userCookie);
+    }
+    for (const serverCookie of serverCookies) {
+      try {
+        return await resolveStoryOrHighlight(target, serverCookie);
+      } catch {
+        // Try next configured server session cookie
+      }
+    }
+    return resolveStoryOrHighlight(target, undefined);
+  }
+
+  // Try user-provided session cookie or public endpoints first
+  const primaryAttempt = await resolvePostOrReelAttempt(target, userCookie);
+  if (primaryAttempt.media) return primaryAttempt.media;
+
+  // If no user cookie was provided (or public extraction failed), fall back to server session pool
+  let anyServerCookieUsed = Boolean(userCookie);
+  for (const serverCookie of serverCookies) {
+    if (serverCookie === userCookie) continue;
+    anyServerCookieUsed = true;
+    const serverAttempt = await resolvePostOrReelAttempt(target, serverCookie);
+    if (serverAttempt.media) return serverAttempt.media;
+  }
+
+  if (!anyServerCookieUsed) {
+    const message = primaryAttempt.embedUnavailable
+      ? 'Media tidak dapat dimuat dari tautan publik (kemungkinan postingan telah dihapus, akun bersifat privat, dibatasi usia/hak cipta audio, atau embed dinonaktifkan). Jika Anda dapat membukanya saat login di Instagram, tambahkan Session Cookie di Pengaturan Sesi.'
+      : 'Media tidak dapat diambil secara publik (mungkin akun privat, dibatasi usia, atau sedang dibatasi Instagram). Coba tambahkan Session Cookie opsional di Pengaturan Sesi.';
+    throw new InstagramResolveError(message, 401, 'AUTH_REQUIRED');
   }
 
   throw new InstagramResolveError(
-    'Postingan tidak ditemukan atau tautan sudah kedaluwarsa. Pastikan tautan benar dan akun dapat diakses oleh sesi Anda.',
+    'Postingan tidak ditemukan atau tautan sudah kedaluwarsa. Pastikan tautan benar dan akun dapat diakses oleh sesi yang aktif.',
     404,
     'NOT_FOUND'
   );

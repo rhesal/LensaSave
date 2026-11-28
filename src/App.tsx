@@ -7,6 +7,7 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { SessionModal } from './components/SessionModal';
 import { TopBar } from './components/TopBar';
 import { UrlCommandBar } from './components/UrlCommandBar';
+import { VisitorStatsModal } from './components/VisitorStatsModal';
 import type { HistoryEntry, ResolveApiError, ResolvedMedia } from './types/instagram';
 import { extractValidInstagramUrl } from './utils/instagramUrl';
 import {
@@ -26,6 +27,7 @@ import {
   type SessionConfig,
   type ThemeMode,
 } from './utils/storage';
+import { applyAnalyticsConfig, initVisitorTracking, loadAnalyticsConfig } from './utils/visitorAnalytics';
 
 export default function App() {
   const [url, setUrl] = useState('');
@@ -37,11 +39,18 @@ export default function App() {
   const [sessionConfig, setSessionConfig] = useState<SessionConfig>(() => loadSessionConfig());
   const [theme, setTheme] = useState<ThemeMode>(() => loadThemeMode());
   const [isSessionModalOpen, setIsSessionModalOpen] = useState(false);
+  const [isVisitorStatsOpen, setIsVisitorStatsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
     applyThemeToDocument(theme);
   }, [theme]);
+
+  useEffect(() => {
+    // Initialize visitor analytics tracking & anonymous identity profiling on mount
+    initVisitorTracking();
+    applyAnalyticsConfig(loadAnalyticsConfig());
+  }, []);
 
   const urlRef = useRef(url);
   const isSessionModalOpenRef = useRef(isSessionModalOpen);
@@ -236,6 +245,7 @@ export default function App() {
         hasActiveSession={Boolean(sessionConfig.enabled && sessionConfig.sessionId)}
         historyCount={history.length}
         onOpenSessionModal={() => setIsSessionModalOpen(true)}
+        onOpenVisitorStats={() => setIsVisitorStatsOpen(true)}
       />
 
       <main className="flex-1">
@@ -289,6 +299,12 @@ export default function App() {
         onClose={() => setIsSessionModalOpen(false)}
         onSave={handleSaveSession}
         onClear={handleClearSession}
+      />
+
+      <VisitorStatsModal
+        isOpen={isVisitorStatsOpen}
+        onClose={() => setIsVisitorStatsOpen(false)}
+        onNotify={showToast}
       />
 
       <OfflineIndicator />

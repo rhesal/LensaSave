@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'node:http';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import {
   safeFetchWithRedirectCheck,
   sanitizeFilename,
 } from './server/instagram.ts';
+import { serverAnalytics } from './server/analytics.ts';
 
 dotenv.config();
 
@@ -21,6 +23,35 @@ const PORT = Number(process.env.PORT || 3000);
 
 app.use(express.json({ limit: '64kb' }));
 
+// Anonymous Visitor Analytics endpoints
+app.post('/api/analytics/visit', (req, res) => {
+  try {
+    const summary = serverAnalytics.recordVisit(req.body || {});
+    res.json(summary);
+  } catch {
+    res.status(500).json({ error: 'Gagal memperbarui analitik kunjungan.' });
+  }
+});
+
+app.get('/api/analytics/stats', (_req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(serverAnalytics.getSummary());
+  } catch {
+    res.status(500).json({ error: 'Gagal mengambil data analitik.' });
+  }
+});
+
+app.post('/api/analytics/event', (req, res) => {
+  try {
+    const eventType = req.body?.eventType === 'download' ? 'download' : 'resolve';
+    serverAnalytics.recordEvent(eventType);
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ error: 'Gagal mencatat event.' });
+  }
+});
+
 app.post('/api/instagram/resolve', async (req, res) => {
   try {
     const url = typeof req.body?.url === 'string' ? req.body.url : '';
@@ -29,6 +60,7 @@ app.post('/api/instagram/resolve', async (req, res) => {
     const sessionCookie = headerSession || bodySession;
 
     const resolved = await resolveInstagramMedia(url, sessionCookie);
+    serverAnalytics.recordEvent('resolve');
     res.json(resolved);
   } catch (err) {
     if (err instanceof InstagramResolveError) {
@@ -143,6 +175,7 @@ app.get('/api/instagram/proxy', async (req, res) => {
     const safeName = sanitizeFilename(requestedFilename);
     if (mode === 'download') {
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      serverAnalytics.recordEvent('download');
     } else {
       res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
     }
@@ -166,10 +199,17 @@ app.get('/api/instagram/proxy', async (req, res) => {
 });
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -181,7 +221,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`LensaSave server listening on http://0.0.0.0:${PORT}`);
   });
 }

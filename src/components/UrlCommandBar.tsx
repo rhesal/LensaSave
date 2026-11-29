@@ -19,7 +19,7 @@ interface UrlCommandBarProps {
 
 const KEYBOARD_SHORTCUTS = [
   { keys: ['Enter'], description: 'Ambil media dari tautan di kolom' },
-  { keys: ['Ctrl+V', '⌘V'], description: 'Tempel tautan Instagram otomatis' },
+  { keys: ['Ctrl+V', '⌘V'], description: 'Tempel tautan Instagram / Threads otomatis' },
   { keys: ['←', '→'], description: 'Pindah slide pada pratinjau Carousel' },
   { keys: ['Esc'], description: 'Tutup dialog atau jendela bantuan' },
 ];
@@ -90,13 +90,13 @@ export const UrlCommandBar: React.FC<UrlCommandBarProps> = ({
     <section id="pengunduh" className="mx-auto max-w-6xl px-4 pt-10 pb-8 sm:px-6 lg:pt-14 lg:pb-10">
       <div className="max-w-3xl">
         <p className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] mb-3">
-          Studio Pengunduh Instagram · Post · Carousel · Reels · Story
+          Studio Pengunduh Instagram & Threads · Post · Carousel · Reels · Story
         </p>
         <h1 className="font-display text-3xl font-bold tracking-tight text-[#09090B] dark:text-[#FAFAFA] sm:text-5xl balance-text leading-[1.12]">
-          Simpan media Instagram resolusi penuh hanya dari satu tautan.
+          Simpan media Instagram & Threads resolusi penuh hanya dari satu tautan.
         </h1>
         <p className="mt-4 text-base text-[#52525B] dark:text-[#A1A1AA] leading-relaxed max-w-2xl">
-          Tempel tautan Post, Carousel multi-slide, Reels, atau Story untuk pratinjau langsung, unduh per slide, dan ekstrak trek audio Reels.
+          Tempel tautan Instagram atau Threads (foto, video, carousel multi-slide, Reels, hingga Story) untuk pratinjau langsung, unduh per slide, dan ekstrak trek audio.
         </p>
       </div>
 
@@ -104,7 +104,7 @@ export const UrlCommandBar: React.FC<UrlCommandBarProps> = ({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
           <div className="relative flex-1 flex items-center rounded-xl border border-[#E4E4E7] bg-white focus-within:border-[#09090B] dark:border-[#27272A] dark:bg-[#121216] dark:focus-within:border-[#FAFAFA] transition-colors">
             <label htmlFor="ig-url-input" className="sr-only">
-              Tautan URL Instagram
+              Tautan URL Instagram atau Threads
             </label>
             <input
               id="ig-url-input"
@@ -114,7 +114,7 @@ export const UrlCommandBar: React.FC<UrlCommandBarProps> = ({
               spellCheck={false}
               value={url}
               onChange={(e) => onUrlChange(e.target.value)}
-              placeholder="https://www.instagram.com/reel/... atau /p/... atau /stories/..."
+              placeholder="https://www.instagram.com/reel/... atau https://www.threads.net/@.../post/..."
               className="w-full bg-transparent px-4 py-3.5 pr-24 text-sm text-[#09090B] placeholder:text-[#71717A] dark:text-[#FAFAFA] dark:placeholder:text-[#71717A] focus:outline-none min-h-[52px]"
             />
             <div className="absolute right-2 flex items-center gap-1">
@@ -167,7 +167,11 @@ export const UrlCommandBar: React.FC<UrlCommandBarProps> = ({
             <span aria-hidden="true">·</span>
             <span className="font-mono-tabular text-[#27272A] dark:text-[#D4D4D8]">/stories/</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular text-[#27272A] dark:text-[#D4D4D8]">/tv/</span>
+            <span className="font-mono-tabular text-[#27272A] dark:text-[#D4D4D8]">/share/</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-tabular text-[#27272A] dark:text-[#D4D4D8]">threads.net</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-tabular text-[#27272A] dark:text-[#D4D4D8]">threads.com</span>
 
             <div
               ref={shortcutContainerRef}

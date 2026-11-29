@@ -13,13 +13,14 @@ interface HistorySectionProps {
   onClearAll: () => void;
 }
 
-type FilterTab = 'all' | 'post' | 'reel' | 'story';
+type FilterTab = 'all' | 'post' | 'reel' | 'story' | 'threads';
 
 const FILTER_TABS: Array<{ key: FilterTab; label: string }> = [
   { key: 'all', label: 'Semua' },
   { key: 'post', label: 'Post & Carousel' },
   { key: 'reel', label: 'Reels' },
   { key: 'story', label: 'Story' },
+  { key: 'threads', label: 'Threads' },
 ];
 
 const AUTO_CLEAR_OPTIONS: Array<{ value: AutoClearDays; label: string }> = [
@@ -50,6 +51,8 @@ function formatTypeName(kind: MediaKind): string {
       return 'Carousel';
     case 'story':
       return 'Story';
+    case 'threads':
+      return 'Threads';
     default:
       return 'Post';
   }
@@ -70,10 +73,15 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entries.filter((entry) => {
+      const isThreadsEntry =
+        entry.mediaType === 'threads' || entry.data?.platform === 'threads';
       const matchesFilter =
         filter === 'all' ||
-        (filter === 'post' && (entry.mediaType === 'post' || entry.mediaType === 'carousel')) ||
-        entry.mediaType === filter;
+        (filter === 'threads' && isThreadsEntry) ||
+        (filter === 'post' &&
+          !isThreadsEntry &&
+          (entry.mediaType === 'post' || entry.mediaType === 'carousel')) ||
+        (!isThreadsEntry && entry.mediaType === filter);
       const matchesQuery =
         !q ||
         entry.authorUsername.toLowerCase().includes(q) ||
@@ -182,7 +190,7 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
         <div className="mt-6 rounded-2xl border border-[#E4E4E7] bg-white p-8 text-center dark:border-[#27272A] dark:bg-[#121216]">
           <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">Belum ada riwayat tautan</p>
           <p className="mt-1.5 text-xs text-[#52525B] dark:text-[#A1A1AA]">
-            Setelah Anda mengambil Post, Reels, atau Story di atas, riwayatnya akan muncul di sini.
+            Setelah Anda mengambil Post, Reels, Story, atau Threads di atas, riwayatnya akan muncul di sini.
           </p>
         </div>
       ) : filtered.length === 0 ? (
@@ -230,7 +238,11 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
                       @{entry.authorUsername}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{formatTypeName(entry.mediaType)}</span>
+                    <span>
+                      {entry.data?.platform === 'threads' && entry.mediaType === 'carousel'
+                        ? 'Threads · Carousel'
+                        : formatTypeName(entry.mediaType)}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono-tabular">{entry.itemCount} item</span>
                     <span aria-hidden="true">·</span>

@@ -2,9 +2,9 @@ import React from 'react';
 
 const STEPS = [
   {
-    step: '01. Salin Tautan Instagram',
+    step: '01. Salin Tautan Instagram atau Threads',
     detail:
-      'Buka Post, Carousel, Reels, atau Story di aplikasi maupun web Instagram, ketuk ikon Bagikan lalu pilih Salin Tautan.',
+      'Buka Post, Carousel, Reels, Story Instagram, atau postingan Threads (threads.net / threads.com), ketuk Bagikan lalu pilih Salin Tautan.',
   },
   {
     step: '02. Pratinjau & Pilih Slide',

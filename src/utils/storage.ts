@@ -114,6 +114,7 @@ export function loadHistory(): HistoryEntry[] {
 export function saveHistoryEntry(media: ResolvedMedia): HistoryEntry[] {
   const current = loadHistory();
   const firstItem = media.items[0];
+  const { diagnostics: _omitDiagnostics, ...persistableMedia } = media;
   const newEntry: HistoryEntry = {
     id: `${media.id}_${Date.now()}`,
     sourceUrl: media.sourceUrl,
@@ -123,7 +124,7 @@ export function saveHistoryEntry(media: ResolvedMedia): HistoryEntry[] {
     thumbnailUrl: firstItem?.thumbnailUrl || firstItem?.mediaUrl || '',
     itemCount: media.items.length,
     savedAt: new Date().toISOString(),
-    data: media,
+    data: persistableMedia,
   };
 
   const deduped = current.filter((item) => item.sourceUrl !== media.sourceUrl);

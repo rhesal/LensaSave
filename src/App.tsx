@@ -4,12 +4,17 @@ import { GuideSection } from './components/GuideSection';
 import { HistorySection } from './components/HistorySection';
 import { MediaStage } from './components/MediaStage';
 import { OfflineIndicator } from './components/PWAInstallButton';
-import { SessionModal } from './components/SessionModal';
+import { SessionModal, type CookieTutorialAlert, type GuideMethod } from './components/SessionModal';
 import { TopBar } from './components/TopBar';
 import { UrlCommandBar } from './components/UrlCommandBar';
 import { VisitorStatsModal } from './components/VisitorStatsModal';
 import type { HistoryEntry, ResolveApiError, ResolvedMedia } from './types/instagram';
 import { extractValidInstagramUrl } from './utils/instagramUrl';
+import {
+  detectRestrictedOrPrivateReel,
+  detectSuggestedGuideMethod,
+  type ReelAccessDetectionResult,
+} from './utils/reelAccessDetector';
 import {
   applyThemeToDocument,
   clearHistory,
@@ -34,11 +39,21 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<ResolveApiError | null>(null);
   const [resolvedMedia, setResolvedMedia] = useState<ResolvedMedia | null>(null);
+  const [rawServerPayload, setRawServerPayload] = useState<unknown>(null);
+  const [resolveHttpStatus, setResolveHttpStatus] = useState<number | null>(null);
   const [autoClearDays, setAutoClearDays] = useState<AutoClearDays>(() => loadAutoClearDays());
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [sessionConfig, setSessionConfig] = useState<SessionConfig>(() => loadSessionConfig());
   const [theme, setTheme] = useState<ThemeMode>(() => loadThemeMode());
   const [isSessionModalOpen, setIsSessionModalOpen] = useState(false);
+  const [tutorialAlert, setTutorialAlert] = useState<CookieTutorialAlert | null>(null);
+  const [tutorialGuideMethod, setTutorialGuideMethod] = useState<GuideMethod>(() =>
+    detectSuggestedGuideMethod()
+  );
+  const [autoScrollToTutorial, setAutoScrollToTutorial] = useState(false);
+  const [reelAccessDetection, setReelAccessDetection] = useState<ReelAccessDetectionResult | null>(
+    null
+  );
   const [isVisitorStatsOpen, setIsVisitorStatsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -78,7 +93,7 @@ export default function App() {
         if (validUrl && validUrl !== lastAutoPastedRef.current) {
           lastAutoPastedRef.current = validUrl;
           setUrl(validUrl);
-          showToast('Tautan Instagram dari clipboard ditempel otomatis');
+          showToast('Tautan Instagram / Threads dari clipboard ditempel otomatis');
         }
       } catch {
         // Browser may require explicit user gesture or clipboard permission
@@ -113,7 +128,7 @@ export default function App() {
         event.preventDefault();
         lastAutoPastedRef.current = validUrl;
         setUrl(validUrl);
-        showToast('Tautan Instagram ditempel dari clipboard');
+        showToast('Tautan Instagram / Threads ditempel dari clipboard');
       }
     };
 
@@ -129,18 +144,53 @@ export default function App() {
     };
   }, [showToast]);
 
+  const triggerCookieTutorialRedirect = useCallback(
+    (detection: ReelAccessDetectionResult, targetUrl: string) => {
+      if (detection.status !== 'private' && detection.status !== 'restricted') return;
+      setTutorialAlert({
+        status: detection.status,
+        reason: detection.reason,
+        targetUrl,
+      });
+      setTutorialGuideMethod(detection.suggestedGuideMethod);
+      setAutoScrollToTutorial(true);
+      setIsSessionModalOpen(true);
+      showToast(
+        detection.status === 'private'
+          ? 'Reels terdeteksi Private — dialihkan ke tutorial integrasi cookie'
+          : 'Reels terdeteksi Restricted — dialihkan ke tutorial integrasi cookie'
+      );
+    },
+    [showToast]
+  );
+
+  const openCookieTutorial = useCallback(() => {
+    setTutorialGuideMethod(
+      reelAccessDetection?.suggestedGuideMethod || detectSuggestedGuideMethod()
+    );
+    setAutoScrollToTutorial(true);
+    setIsSessionModalOpen(true);
+  }, [reelAccessDetection]);
+
   const handleResolve = useCallback(async (overrideUrl?: string) => {
     const targetUrl = (overrideUrl ?? urlRef.current).trim();
     if (!targetUrl) return;
 
+    const hasActiveSession = Boolean(sessionConfig.enabled && sessionConfig.sessionId);
+
     setIsLoading(true);
     setError(null);
+    setRawServerPayload(null);
+    setResolveHttpStatus(null);
+    setReelAccessDetection(null);
+    setTutorialAlert(null);
+    setAutoScrollToTutorial(false);
 
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
       };
-      if (sessionConfig.enabled && sessionConfig.sessionId) {
+      if (hasActiveSession) {
         headers['X-IG-Session'] = sessionConfig.sessionId;
       }
 
@@ -151,29 +201,66 @@ export default function App() {
       });
 
       const payload = (await response.json()) as ResolvedMedia | ResolveApiError;
+      setResolveHttpStatus(response.status);
+      setRawServerPayload(payload);
 
       if (!response.ok || 'error' in payload) {
         const apiError = payload as ResolveApiError;
-        setError({
+        const normalizedError: ResolveApiError = {
           error: apiError.error || 'Gagal memproses tautan Instagram.',
           code: apiError.code || 'EXTRACTION_FAILED',
-        });
+          diagnostics: apiError.diagnostics,
+        };
+        setError(normalizedError);
         setResolvedMedia(null);
+
+        const detection = detectRestrictedOrPrivateReel({
+          url: targetUrl,
+          error: normalizedError,
+          httpStatus: response.status,
+          hasActiveSession,
+        });
+        setReelAccessDetection(detection);
+        if (detection.shouldRedirectToCookieTutorial) {
+          triggerCookieTutorialRedirect(detection, targetUrl);
+        }
         return;
       }
 
       setResolvedMedia(payload);
       setHistory(saveHistoryEntry(payload));
+
+      const detection = detectRestrictedOrPrivateReel({
+        url: targetUrl,
+        media: payload,
+        httpStatus: response.status,
+        hasActiveSession,
+      });
+      setReelAccessDetection(detection);
+      if (detection.shouldRedirectToCookieTutorial) {
+        triggerCookieTutorialRedirect(detection, targetUrl);
+      }
     } catch {
-      setError({
+      const networkError: ResolveApiError = {
         error: 'Tidak dapat terhubung ke server ekstraksi. Periksa koneksi Anda lalu coba lagi.',
         code: 'EXTRACTION_FAILED',
-      });
+      };
+      setError(networkError);
       setResolvedMedia(null);
+
+      const detection = detectRestrictedOrPrivateReel({
+        url: targetUrl,
+        error: networkError,
+        hasActiveSession,
+      });
+      setReelAccessDetection(detection);
+      if (detection.shouldRedirectToCookieTutorial) {
+        triggerCookieTutorialRedirect(detection, targetUrl);
+      }
     } finally {
       setIsLoading(false);
     }
-  }, [sessionConfig.enabled, sessionConfig.sessionId]);
+  }, [sessionConfig.enabled, sessionConfig.sessionId, triggerCookieTutorialRedirect]);
 
   useEffect(() => {
     registerSW({ immediate: true });
@@ -195,13 +282,19 @@ export default function App() {
   const handleRestoreFromHistory = (entry: HistoryEntry) => {
     setUrl(entry.sourceUrl);
     setError(null);
+    setReelAccessDetection(null);
+    setTutorialAlert(null);
     setResolvedMedia(entry.data);
+    setRawServerPayload(entry.data);
+    setResolveHttpStatus(null);
     document.getElementById('pengunduh')?.scrollIntoView({ behavior: 'smooth' });
   };
 
   const handleSaveSession = (sessionId: string) => {
     const next = saveSessionConfig({ sessionId, enabled: Boolean(sessionId) });
     setSessionConfig(next);
+    setTutorialAlert(null);
+    setAutoScrollToTutorial(false);
     showToast('Session Cookie disimpan secara lokal di browser');
   };
 
@@ -266,8 +359,17 @@ export default function App() {
           media={resolvedMedia}
           isLoading={isLoading}
           error={error}
+          targetUrl={url}
+          sessionCookie={sessionConfig.enabled && sessionConfig.sessionId ? sessionConfig.sessionId : undefined}
+          rawServerPayload={rawServerPayload}
+          resolveHttpStatus={resolveHttpStatus}
+          reelAccessDetection={reelAccessDetection}
           onRetry={() => handleResolve()}
-          onOpenSessionModal={() => setIsSessionModalOpen(true)}
+          onOpenSessionModal={() => {
+            setAutoScrollToTutorial(false);
+            setIsSessionModalOpen(true);
+          }}
+          onOpenCookieTutorial={openCookieTutorial}
           onNotify={showToast}
         />
 
@@ -296,7 +398,13 @@ export default function App() {
       <SessionModal
         isOpen={isSessionModalOpen}
         initialSessionId={sessionConfig.sessionId}
-        onClose={() => setIsSessionModalOpen(false)}
+        tutorialAlert={tutorialAlert}
+        initialGuideMethod={tutorialGuideMethod}
+        autoScrollToTutorial={autoScrollToTutorial}
+        onClose={() => {
+          setIsSessionModalOpen(false);
+          setAutoScrollToTutorial(false);
+        }}
         onSave={handleSaveSession}
         onClear={handleClearSession}
       />

@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import {
   InstagramResolveError,
   isAllowedMediaUrl,
+  probeForceStreamForReel,
   resolveInstagramMedia,
   safeFetchWithRedirectCheck,
   sanitizeFilename,
@@ -64,11 +65,39 @@ app.post('/api/instagram/resolve', async (req, res) => {
     res.json(resolved);
   } catch (err) {
     if (err instanceof InstagramResolveError) {
-      res.status(err.status).json({ error: err.message, code: err.code });
+      res.status(err.status).json({
+        error: err.message,
+        code: err.code,
+        diagnostics: err.diagnostics,
+      });
       return;
     }
     res.status(500).json({
       error: 'Terjadi kesalahan pada server saat memproses tautan Instagram.',
+      code: 'EXTRACTION_FAILED',
+    });
+  }
+});
+
+app.post('/api/instagram/force-stream', async (req, res) => {
+  try {
+    const url = typeof req.body?.url === 'string' ? req.body.url : '';
+    const headerSession = req.header('x-ig-session');
+    const bodySession = typeof req.body?.sessionCookie === 'string' ? req.body.sessionCookie : undefined;
+    const sessionCookie = headerSession || bodySession;
+
+    const result = await probeForceStreamForReel(url, sessionCookie);
+    res.json(result);
+  } catch (err) {
+    if (err instanceof InstagramResolveError) {
+      res.status(err.status).json({
+        error: err.message,
+        code: err.code,
+      });
+      return;
+    }
+    res.status(500).json({
+      error: 'Gagal menjalankan Force Stream probe untuk tautan Reels ini.',
       code: 'EXTRACTION_FAILED',
     });
   }
@@ -90,11 +119,17 @@ app.get('/api/instagram/meta', async (req, res) => {
 
   try {
     let sizeBytes: number | null = null;
+    let contentType: string | null = null;
     const headRes = await safeFetchWithRedirectCheck(rawUrl, {
       method: 'HEAD',
       headers,
       timeoutMs: 8000,
     });
+
+    const headCt = headRes.headers.get('content-type');
+    if (headRes.ok && headCt) {
+      contentType = headCt.split(';')[0]?.trim() || null;
+    }
 
     const headLen = Number(headRes.headers.get('content-length'));
     if (headRes.ok && Number.isFinite(headLen) && headLen > 0) {
@@ -105,6 +140,10 @@ app.get('/api/instagram/meta', async (req, res) => {
         headers: { ...headers, Range: 'bytes=0-0' },
         timeoutMs: 8000,
       });
+      const rangeCt = rangeRes.headers.get('content-type');
+      if (!contentType && rangeRes.ok && rangeCt) {
+        contentType = rangeCt.split(';')[0]?.trim() || null;
+      }
       const contentRange = rangeRes.headers.get('content-range');
       const totalMatch = contentRange?.match(/\/(\d+)$/);
       if (totalMatch?.[1]) {
@@ -118,9 +157,9 @@ app.get('/api/instagram/meta', async (req, res) => {
     }
 
     res.setHeader('Cache-Control', 'private, max-age=300');
-    res.json({ sizeBytes });
+    res.json({ sizeBytes, contentType });
   } catch {
-    res.json({ sizeBytes: null });
+    res.json({ sizeBytes: null, contentType: null });
   }
 });
 
